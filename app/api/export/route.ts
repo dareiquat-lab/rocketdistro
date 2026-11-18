@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAllProductsForExport } from "@/lib/db";
 import { cookies } from "next/headers";
-import { computeAdminToken, ADMIN_COOKIE } from "@/lib/auth-utils";
+import { ADMIN_COOKIE, STAFF_COOKIE, isAdminOrStaff } from "@/lib/auth-utils";
 import * as XLSX from "xlsx";
 
 export const dynamic = "force-dynamic";
@@ -9,9 +9,9 @@ export const dynamic = "force-dynamic";
 export async function GET(request: NextRequest) {
   try {
     const cookieStore = await cookies();
-    const token = cookieStore.get(ADMIN_COOKIE)?.value;
-    const expected = await computeAdminToken(process.env.ADMIN_PASSWORD || "");
-    if (!token || token !== expected) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const adminToken = cookieStore.get(ADMIN_COOKIE)?.value;
+    const staffToken = cookieStore.get(STAFF_COOKIE)?.value;
+    if (!(await isAdminOrStaff(adminToken, staffToken))) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
     const { searchParams } = new URL(request.url);
     const format = searchParams.get("format") ?? "csv";
