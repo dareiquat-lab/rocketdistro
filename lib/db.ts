@@ -396,7 +396,7 @@ export async function bulkAssignBrand(ids: number[], brand: string | null): Prom
 export async function getAllProductsForExport(brand?: string): Promise<Product[]> {
   await ensureProductsTable();
   const rows = brand
-    ? await sql`SELECT * FROM products WHERE brand = ${brand} ORDER BY product_name`
+    ? await sql`SELECT * FROM products WHERE brand = ${brand} AND quantity > 0 ORDER BY product_name`
     : await sql`SELECT * FROM products ORDER BY product_name`;
   return rows as unknown as Product[];
 }
