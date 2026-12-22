@@ -1,19 +1,20 @@
 import Image from "next/image";
 import Link from "next/link";
-import { getStorefrontProducts, getBrandWithProductCount, getActiveBanner } from "@/lib/db";
-import { BannerFrame } from "@/components/storefront/BannerFrame";
-import { DefaultHero } from "@/components/storefront/DefaultHero";
+import { getStorefrontProducts, getBrandWithProductCount, getActiveBanner, getHeroText } from "@/lib/db";
+import { DEFAULT_HERO_TEXT } from "@/lib/storefront";
+import { Hero } from "@/components/storefront/Hero";
 import { ProductCard } from "@/components/storefront/ProductCard";
 import { ArrowRight, Bookmark } from "lucide-react";
 
 export const dynamic = "force-dynamic";
 
 export default async function HomePage() {
-  const [productsData, brands, banner] = await Promise.all([
+  const [productsData, brands, banner, heroText] = await Promise.all([
     getStorefrontProducts({ limit: 8 }).catch(() => ({ products: [], total: 0, pages: 1 })),
     getBrandWithProductCount().catch(() => []),
     // Any failure falls back to the default hero rather than breaking the page
     getActiveBanner().catch(() => null),
+    getHeroText().catch(() => DEFAULT_HERO_TEXT),
   ]);
 
   const products = productsData.products;
@@ -22,20 +23,19 @@ export default async function HomePage() {
 
   return (
     <div>
-      {/* Hero: admin-uploaded banner, or the built-in default */}
-      {banner ? (
-        <section style={{ borderBottom: "1px solid var(--border)" }}>
-          {banner.link_url ? (
-            <Link href={banner.link_url} className="block" aria-label={banner.alt_text || "Featured banner"}>
-              <BannerFrame src={banner.image_url} alt={banner.alt_text} position={banner.object_position} preload />
-            </Link>
-          ) : (
-            <BannerFrame src={banner.image_url} alt={banner.alt_text} position={banner.object_position} preload />
-          )}
-        </section>
-      ) : (
-        <DefaultHero totalProducts={totalProducts} brandCount={activeBrands.length} />
-      )}
+      {/* Hero: built-in default, or the default content over the admin's banner */}
+      <Hero
+        totalProducts={totalProducts}
+        brandCount={activeBrands.length}
+        text={heroText}
+        banner={banner && {
+          src: banner.image_url,
+          alt: banner.alt_text,
+          position: banner.object_position,
+          linkUrl: banner.link_url,
+          preload: true,
+        }}
+      />
 
       {/* Featured Products */}
       {products.length > 0 && (

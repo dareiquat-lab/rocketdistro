@@ -2,13 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import { upload } from "@vercel/blob/client";
-import { Upload, Check, Trash2, Pencil, ImageIcon, ExternalLink, Rocket, X, AlertTriangle } from "lucide-react";
+import { Upload, Check, Trash2, Pencil, ImageIcon, ExternalLink, X, AlertTriangle, RotateCcw } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
-import { BannerFrame } from "@/components/storefront/BannerFrame";
-import { BANNER_CONTENT_TYPES, BANNER_MAX_BYTES } from "@/lib/storefront";
+import { Hero, type HeroBanner } from "@/components/storefront/Hero";
+import { BANNER_CONTENT_TYPES, BANNER_MAX_BYTES, DEFAULT_HERO_TEXT, HERO_TEXT_LIMITS, type HeroText } from "@/lib/storefront";
 import type { BannerPosition, StorefrontBanner } from "@/lib/db";
 
-const RECOMMENDED = { width: 2400, height: 800 };
+const RECOMMENDED = { width: 2400, height: 1000 };
 const POSITIONS: { value: BannerPosition; label: string }[] = [
   { value: "top", label: "Top" },
   { value: "center", label: "Center" },
@@ -38,8 +38,36 @@ function sizeWarnings(width: number, height: number): string[] {
   const warnings: string[] = [];
   if (width < 1600) warnings.push(`Image is ${width}px wide; it may look blurry on large screens. ${RECOMMENDED.width}px or wider is recommended.`);
   const ratio = width / height;
-  if (ratio < 2 || ratio > 4) warnings.push(`Image ratio is ${ratio.toFixed(1)}:1. The banner shows at 3:1 on desktop and 2:1 on phones, so parts will be cropped. Check the preview and adjust the focus.`);
+  if (ratio < 1.6 || ratio > 3.5) warnings.push(`Image ratio is ${ratio.toFixed(1)}:1. The homepage hero is about 2.4:1 on desktop (taller on phones), so a lot of this image will be cropped. Check the preview and adjust the focus.`);
   return warnings;
+}
+
+/**
+ * Renders the real storefront hero at a fixed desktop width and scales it down
+ * to fit, so the admin sees exactly how the banner, text and buttons line up.
+ */
+function ScaledPreview({ children, width = 1280 }: { children: React.ReactNode; width?: number }) {
+  const outerRef = useRef<HTMLDivElement>(null);
+  const innerRef = useRef<HTMLDivElement>(null);
+  const [scale, setScale] = useState(0);
+  const [height, setHeight] = useState(0);
+  useEffect(() => {
+    const outer = outerRef.current, inner = innerRef.current;
+    if (!outer || !inner) return;
+    const measure = () => { setScale(outer.clientWidth / width); setHeight(inner.offsetHeight); };
+    const ro = new ResizeObserver(measure);
+    ro.observe(outer);
+    ro.observe(inner);
+    measure();
+    return () => ro.disconnect();
+  }, [width]);
+  return (
+    <div ref={outerRef} inert className="relative w-full overflow-hidden select-none" style={{ height: height * scale || undefined, aspectRatio: height ? undefined : "2.4 / 1" }}>
+      <div ref={innerRef} className="absolute top-0 left-0" style={{ width, transform: `scale(${scale})`, transformOrigin: "top left", visibility: scale ? "visible" : "hidden" }}>
+        {children}
+      </div>
+    </div>
+  );
 }
 
 function PositionPicker({ value, onChange }: { value: BannerPosition; onChange: (v: BannerPosition) => void }) {
@@ -87,7 +115,28 @@ function BannerFields({
   );
 }
 
-export function StorefrontClient() {
+function toHeroBanner(b: Pick<StorefrontBanner, "image_url" | "alt_text" | "object_position">, unoptimized = false): HeroBanner {
+  return { src: b.image_url, alt: b.alt_text, position: b.object_position, unoptimized };
+}
+
+export function StorefrontClient({ totalProducts, brandCount, initialHeroText }: {
+  totalProducts: number;
+  brandCount: number;
+  initialHeroText: HeroText;
+}) {
+  // savedText = what's live; textDraft = what's in the form (previews show the draft)
+  const [savedText, setSavedText] = useState<HeroText>(initialHeroText);
+  const [textDraft, setTextDraft] = useState<HeroText>(initialHeroText);
+  const [textBusy, setTextBusy] = useState<"save" | "reset" | null>(null);
+  const textDirty = (Object.keys(textDraft) as (keyof HeroText)[]).some(k => textDraft[k] !== savedText[k]);
+  const isDefaultText = (Object.keys(DEFAULT_HERO_TEXT) as (keyof HeroText)[]).every(k => savedText[k] === DEFAULT_HERO_TEXT[k]);
+
+  const preview = (banner: HeroBanner | null, text: HeroText = textDraft) => (
+    <ScaledPreview>
+      <Hero totalProducts={totalProducts} brandCount={brandCount} banner={banner} text={text} />
+    </ScaledPreview>
+  );
+
   const [banners, setBanners] = useState<StorefrontBanner[]>([]);
   const [loading, setLoading] = useState(true);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -221,6 +270,28 @@ export function StorefrontClient() {
     }
   };
 
+  const saveText = async (reset: boolean) => {
+    if (reset && !confirm("Restore the original title and description?")) return;
+    setTextBusy(reset ? "reset" : "save");
+    setError("");
+    try {
+      const res = await fetch("/api/admin/storefront/hero-text", {
+        method: reset ? "DELETE" : "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: reset ? undefined : JSON.stringify(textDraft),
+      });
+      if (!res.ok) throw new Error();
+      const { text } = await res.json();
+      setSavedText(text);
+      setTextDraft(text);
+      flash(reset ? "Original title and description restored." : "Homepage text updated.");
+    } catch {
+      setError("Couldn't save the homepage text. Please try again.");
+    } finally {
+      setTextBusy(null);
+    }
+  };
+
   const uploading = progress !== null;
 
   return (
@@ -252,12 +323,86 @@ export function StorefrontClient() {
         </div>
         <div className="rounded-xl overflow-hidden" style={{ border: "1px solid var(--border)" }}>
           {loading ? (
-            <div className="aspect-[3/1] animate-pulse" style={{ background: "var(--muted)" }} />
-          ) : active ? (
-            <BannerFrame src={active.image_url} alt={active.alt_text} position={active.object_position} />
+            <div className="aspect-[2.4/1] animate-pulse" style={{ background: "var(--muted)" }} />
           ) : (
-            <DefaultBannerThumb />
+            preview(active && toHeroBanner(active), savedText)
           )}
+        </div>
+      </section>
+
+      {/* Hero text */}
+      <section className="card space-y-4">
+        <div className="flex items-start justify-between gap-3 flex-wrap">
+          <div>
+            <h2 className="font-semibold" style={{ color: "var(--text)" }}>Title &amp; description</h2>
+            <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+              Shown at the top of the homepage, on the default banner and on any uploaded banner. Previews on this page update as you type.
+            </p>
+          </div>
+          {!isDefaultText && (
+            <button className="btn-secondary py-1.5 px-3 text-xs" disabled={textBusy !== null} onClick={() => saveText(true)}>
+              <RotateCcw size={12} /> {textBusy === "reset" ? "Restoring…" : "Restore original"}
+            </button>
+          )}
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-[1fr_2fr]">
+          <div>
+            <label className="label">Title: highlighted part</label>
+            <input
+              className="input-field w-full font-bold"
+              style={{ color: "var(--accent)" }}
+              value={textDraft.titleAccent}
+              maxLength={HERO_TEXT_LIMITS.titleAccent}
+              onChange={e => setTextDraft({ ...textDraft, titleAccent: e.target.value })}
+              placeholder={DEFAULT_HERO_TEXT.titleAccent}
+            />
+          </div>
+          <div>
+            <label className="label">Title: rest</label>
+            <input
+              className="input-field w-full font-bold"
+              value={textDraft.titleMain}
+              maxLength={HERO_TEXT_LIMITS.titleMain}
+              onChange={e => setTextDraft({ ...textDraft, titleMain: e.target.value })}
+              placeholder={DEFAULT_HERO_TEXT.titleMain}
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <div className="flex items-center justify-between">
+              <label className="label">Description</label>
+              <span className="text-xs" style={{ color: "var(--text-dim)" }}>{textDraft.description.length}/{HERO_TEXT_LIMITS.description}</span>
+            </div>
+            <textarea
+              className="input-field w-full resize-none"
+              rows={3}
+              value={textDraft.description}
+              maxLength={HERO_TEXT_LIMITS.description}
+              onChange={e => setTextDraft({ ...textDraft, description: e.target.value })}
+              placeholder={DEFAULT_HERO_TEXT.description}
+            />
+          </div>
+        </div>
+
+        {textDirty && (
+          <div className="space-y-1">
+            <p className="text-xs font-medium" style={{ color: "var(--text-muted)" }}>Preview with current banner</p>
+            <div className="rounded-xl overflow-hidden" style={{ border: "1px solid var(--border)" }}>
+              {preview(active && toHeroBanner(active))}
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button className="btn-primary" disabled={!textDirty || textBusy !== null} onClick={() => saveText(false)}>
+            <Check size={14} /> {textBusy === "save" ? "Saving…" : "Save text"}
+          </button>
+          {textDirty && (
+            <button className="btn-secondary" disabled={textBusy !== null} onClick={() => setTextDraft(savedText)}>
+              Discard changes
+            </button>
+          )}
+          <span className="text-xs" style={{ color: "var(--text-dim)" }}>Leave a field blank to use the original wording.</span>
         </div>
       </section>
 
@@ -266,8 +411,9 @@ export function StorefrontClient() {
         <div>
           <h2 className="font-semibold" style={{ color: "var(--text)" }}>Upload a new banner</h2>
           <p className="text-xs" style={{ color: "var(--text-muted)" }}>
-            Best size: {RECOMMENDED.width} × {RECOMMENDED.height}px (3:1). JPG, PNG, WebP or AVIF, up to {BANNER_MAX_BYTES / 1048576} MB.
-            Keep text and logos near the middle; phones show a taller 2:1 crop.
+            The image goes behind the title and buttons, with a dark tint so the text stays readable.
+            Best size: {RECOMMENDED.width} × {RECOMMENDED.height}px. JPG, PNG, WebP or AVIF, up to {BANNER_MAX_BYTES / 1048576} MB.
+            The left side sits behind the text, so put the main subject on the right. Phones show a taller, narrower crop.
           </p>
         </div>
 
@@ -284,18 +430,10 @@ export function StorefrontClient() {
           </label>
         ) : (
           <div className="space-y-4">
-            <div className="grid gap-4 md:grid-cols-[2fr_1fr] items-start">
-              <div className="space-y-1">
-                <p className="text-xs font-medium" style={{ color: "var(--text-muted)" }}>Desktop preview</p>
-                <div className="rounded-xl overflow-hidden" style={{ border: "1px solid var(--border)" }}>
-                  <BannerFrame src={draft.previewUrl} alt={draft.alt_text} position={draft.object_position} unoptimized />
-                </div>
-              </div>
-              <div className="space-y-1">
-                <p className="text-xs font-medium" style={{ color: "var(--text-muted)" }}>Phone preview</p>
-                <div className="rounded-xl overflow-hidden max-w-[220px]" style={{ border: "1px solid var(--border)" }}>
-                  <BannerFrame src={draft.previewUrl} alt="" position={draft.object_position} unoptimized forceRatio="2/1" />
-                </div>
+            <div className="space-y-1">
+              <p className="text-xs font-medium" style={{ color: "var(--text-muted)" }}>Preview (desktop homepage)</p>
+              <div className="rounded-xl overflow-hidden" style={{ border: "1px solid var(--border)" }}>
+                {preview({ src: draft.previewUrl, alt: draft.alt_text, position: draft.object_position, unoptimized: true })}
               </div>
             </div>
 
@@ -346,7 +484,7 @@ export function StorefrontClient() {
             live={!loading && !active}
             title="Default banner"
             subtitle="Built-in Rocket Distro hero"
-            thumb={<DefaultBannerThumb compact />}
+            thumb={preview(null)}
             actions={
               active && (
                 <button className="btn-secondary py-1.5 px-3 text-xs" disabled={busyId !== null} onClick={() => makeActive(null)}>
@@ -362,7 +500,7 @@ export function StorefrontClient() {
               live={b.is_active}
               title={b.alt_text || "Untitled banner"}
               subtitle={`Uploaded ${formatDistanceToNow(new Date(b.created_at), { addSuffix: true })}${b.link_url ? ` · links to ${b.link_url}` : ""}`}
-              thumb={<BannerFrame src={b.image_url} alt={b.alt_text} position={b.object_position} />}
+              thumb={preview(toHeroBanner(b))}
               actions={
                 <>
                   {!b.is_active && (
@@ -398,7 +536,7 @@ export function StorefrontClient() {
               <button onClick={() => setEditing(null)} className="hover:opacity-70" style={{ color: "var(--text-muted)" }}><X size={18} /></button>
             </div>
             <div className="rounded-xl overflow-hidden" style={{ border: "1px solid var(--border)" }}>
-              <BannerFrame src={editing.image_url} alt={editing.alt_text} position={editing.object_position} />
+              {preview(toHeroBanner(editing))}
             </div>
             <BannerFields
               alt={editing.alt_text} link={editing.link_url ?? ""} position={editing.object_position}
@@ -440,21 +578,6 @@ function LibraryCard({ live, title, subtitle, thumb, actions }: {
         </div>
         <div className="flex items-center gap-1.5 flex-shrink-0">{actions}</div>
       </div>
-    </div>
-  );
-}
-
-/** Lightweight stand-in for the default hero (the real one renders on the storefront). */
-function DefaultBannerThumb({ compact = false }: { compact?: boolean }) {
-  return (
-    <div className={`relative w-full ${compact ? "aspect-[2/1] md:aspect-[3/1]" : "aspect-[3/1]"} flex items-center justify-between px-[6%] overflow-hidden`} style={{ background: "var(--surface)" }}>
-      <div>
-        <p className={`${compact ? "text-sm" : "text-xl md:text-3xl"} font-black leading-tight`} style={{ color: "var(--text)" }}>
-          <span style={{ color: "var(--accent)" }}>ROCKET</span> DISTRO WHOLESALE
-        </p>
-        {!compact && <p className="text-xs md:text-sm mt-2" style={{ color: "var(--text-muted)" }}>Default banner is live</p>}
-      </div>
-      <Rocket size={compact ? 40 : 90} strokeWidth={0.75} style={{ color: "var(--text-dim)" }} />
     </div>
   );
 }

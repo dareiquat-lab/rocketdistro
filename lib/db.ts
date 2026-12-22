@@ -1,5 +1,6 @@
 import { neon } from "@neondatabase/serverless";
 import type { Product, Order, OrderItem, Client, DashboardStats, Brand } from "@/types";
+import { normalizeHeroText, type HeroText } from "@/lib/storefront";
 
 export const sql = neon(
   process.env.DATABASE_URL ?? "postgresql://placeholder:placeholder@localhost/placeholder",
@@ -1437,4 +1438,50 @@ export async function deleteBanner(id: number): Promise<StorefrontBanner | null>
   await ensureStorefrontBannersTable();
   const rows = await sql`DELETE FROM storefront_banners WHERE id = ${id} RETURNING *`;
   return (rows[0] as StorefrontBanner) ?? null;
+}
+
+// ─── Storefront Settings (key/value) ──────────────────────────────────────────
+
+export async function ensureStorefrontSettingsTable() {
+  await sql`
+    CREATE TABLE IF NOT EXISTS storefront_settings (
+      key TEXT PRIMARY KEY,
+      value JSONB NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+}
+
+export async function getStorefrontSetting<T>(key: string): Promise<T | null> {
+  await ensureStorefrontSettingsTable();
+  const rows = await sql`SELECT value FROM storefront_settings WHERE key = ${key}`;
+  return (rows[0]?.value as T) ?? null;
+}
+
+export async function setStorefrontSetting(key: string, value: unknown): Promise<void> {
+  await ensureStorefrontSettingsTable();
+  await sql`
+    INSERT INTO storefront_settings (key, value, updated_at)
+    VALUES (${key}, ${JSON.stringify(value)}::jsonb, NOW())
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+  `;
+}
+
+export async function deleteStorefrontSetting(key: string): Promise<void> {
+  await ensureStorefrontSettingsTable();
+  await sql`DELETE FROM storefront_settings WHERE key = ${key}`;
+}
+
+const HERO_TEXT_KEY = "hero_text";
+
+export async function getHeroText(): Promise<HeroText> {
+  return normalizeHeroText(await getStorefrontSetting<Partial<HeroText>>(HERO_TEXT_KEY));
+}
+
+export async function setHeroText(text: HeroText): Promise<void> {
+  await setStorefrontSetting(HERO_TEXT_KEY, text);
+}
+
+export async function resetHeroText(): Promise<void> {
+  await deleteStorefrontSetting(HERO_TEXT_KEY);
 }

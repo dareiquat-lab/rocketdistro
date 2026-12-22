@@ -27,3 +27,31 @@ export function isBlobUrl(raw: unknown): raw is string {
     return false;
   }
 }
+
+export interface HeroText {
+  titleAccent: string;
+  titleMain: string;
+  description: string;
+}
+
+export const DEFAULT_HERO_TEXT: HeroText = {
+  titleAccent: "ROCKET",
+  titleMain: "DISTRO WHOLESALE",
+  description: "Browse our full catalog of wholesale products. Submit your order request and we'll confirm availability and pricing.",
+};
+
+export const HERO_TEXT_LIMITS: Record<keyof HeroText, number> = {
+  titleAccent: 40,
+  titleMain: 80,
+  description: 300,
+};
+
+/** Trim and length-limit; blank fields fall back to the defaults. */
+export function normalizeHeroText(raw: Partial<Record<keyof HeroText, unknown>> | null | undefined): HeroText {
+  const out = { ...DEFAULT_HERO_TEXT };
+  for (const key of Object.keys(DEFAULT_HERO_TEXT) as (keyof HeroText)[]) {
+    const v = raw?.[key];
+    if (typeof v === "string" && v.trim()) out[key] = v.trim().slice(0, HERO_TEXT_LIMITS[key]);
+  }
+  return out;
+}
