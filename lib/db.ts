@@ -1332,3 +1332,109 @@ export async function backfillBrandImagesToProducts(): Promise<number> {
   `;
   return rows.length;
 }
+
+// ─── Storefront Banners ───────────────────────────────────────────────────────
+// At most one banner is active at a time. When none is active, the storefront
+// renders the built-in default hero.
+
+export type BannerPosition = "center" | "top" | "bottom";
+
+export interface StorefrontBanner {
+  id: number;
+  image_url: string;
+  alt_text: string;
+  link_url: string | null;
+  object_position: BannerPosition;
+  is_active: boolean;
+  created_at: string;
+}
+
+export async function ensureStorefrontBannersTable() {
+  await sql`
+    CREATE TABLE IF NOT EXISTS storefront_banners (
+      id SERIAL PRIMARY KEY,
+      image_url TEXT NOT NULL,
+      alt_text TEXT NOT NULL DEFAULT '',
+      link_url TEXT,
+      object_position TEXT NOT NULL DEFAULT 'center',
+      is_active BOOLEAN NOT NULL DEFAULT FALSE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+  // Guarantees at most one active banner at the database level
+  await sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_storefront_banners_one_active
+    ON storefront_banners (is_active) WHERE is_active
+  `;
+}
+
+export async function getActiveBanner(): Promise<StorefrontBanner | null> {
+  await ensureStorefrontBannersTable();
+  const rows = await sql`SELECT * FROM storefront_banners WHERE is_active LIMIT 1`;
+  return (rows[0] as StorefrontBanner) ?? null;
+}
+
+export async function listBanners(): Promise<StorefrontBanner[]> {
+  await ensureStorefrontBannersTable();
+  const rows = await sql`SELECT * FROM storefront_banners ORDER BY created_at DESC`;
+  return rows as StorefrontBanner[];
+}
+
+export async function createBanner(data: {
+  image_url: string;
+  alt_text?: string;
+  link_url?: string | null;
+  object_position?: BannerPosition;
+  activate?: boolean;
+}): Promise<StorefrontBanner> {
+  await ensureStorefrontBannersTable();
+  const rows = await sql`
+    INSERT INTO storefront_banners (image_url, alt_text, link_url, object_position)
+    VALUES (${data.image_url}, ${data.alt_text ?? ""}, ${data.link_url ?? null}, ${data.object_position ?? "center"})
+    RETURNING *
+  `;
+  const banner = rows[0] as StorefrontBanner;
+  if (data.activate) {
+    await setActiveBanner(banner.id);
+    banner.is_active = true;
+  }
+  return banner;
+}
+
+export async function updateBanner(id: number, data: {
+  alt_text?: string;
+  link_url?: string | null;
+  object_position?: BannerPosition;
+}): Promise<StorefrontBanner | null> {
+  await ensureStorefrontBannersTable();
+  const rows = await sql`
+    UPDATE storefront_banners SET
+      alt_text = COALESCE(${data.alt_text ?? null}, alt_text),
+      link_url = CASE WHEN ${data.link_url !== undefined} THEN ${data.link_url ?? null} ELSE link_url END,
+      object_position = COALESCE(${data.object_position ?? null}, object_position)
+    WHERE id = ${id}
+    RETURNING *
+  `;
+  return (rows[0] as StorefrontBanner) ?? null;
+}
+
+/** Pass null to revert the storefront to the default hero. */
+export async function setActiveBanner(id: number | null): Promise<void> {
+  await ensureStorefrontBannersTable();
+  if (id === null) {
+    await sql`UPDATE storefront_banners SET is_active = FALSE WHERE is_active`;
+    return;
+  }
+  // Deactivate-then-activate in one transaction: the storefront never sees two
+  // active banners, and the partial unique index is never violated mid-switch.
+  await sql.transaction([
+    sql`UPDATE storefront_banners SET is_active = FALSE WHERE is_active AND id <> ${id}`,
+    sql`UPDATE storefront_banners SET is_active = TRUE WHERE id = ${id}`,
+  ]);
+}
+
+export async function deleteBanner(id: number): Promise<StorefrontBanner | null> {
+  await ensureStorefrontBannersTable();
+  const rows = await sql`DELETE FROM storefront_banners WHERE id = ${id} RETURNING *`;
+  return (rows[0] as StorefrontBanner) ?? null;
+}
