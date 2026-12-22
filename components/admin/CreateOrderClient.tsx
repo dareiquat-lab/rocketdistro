@@ -41,12 +41,15 @@ function PriceInput({ value, onChange }: { value: number; onChange: (v: number) 
         inputMode="decimal"
         value={isEditing ? raw : (value > 0 ? value.toFixed(2) : "")}
         placeholder="0.00"
-        onChange={e => setRaw(e.target.value.replace(/[^0-9.]/g, ""))}
-        onFocus={() => setRaw("")}
-        onBlur={() => {
-          if (raw !== null && raw !== "") onChange(parseFloat(raw) || 0);
-          setRaw(null);
+        onChange={e => {
+          const next = e.target.value.replace(/[^0-9.]/g, "");
+          setRaw(next);
+          // Commit on every keystroke so Save never sees a stale price
+          // (Save/Enter/tap on Safari/iOS may not blur this input first).
+          if (next !== "" && next !== ".") onChange(parseFloat(next) || 0);
         }}
+        onFocus={e => { setRaw(value > 0 ? value.toFixed(2) : ""); e.target.select(); }}
+        onBlur={() => setRaw(null)}
         className="flex-1 bg-transparent text-sm font-mono py-1 pr-2.5 outline-none w-20"
         style={{ color: "var(--text)" }}
       />
